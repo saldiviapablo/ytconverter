@@ -3,7 +3,7 @@ import json
 import time
 from datetime import datetime
 from typing import List, Dict, Tuple, Optional
-from extractor import extract_video_id
+from transcript_extractor import extract_video_id
 
 RUNTIME_DIR = os.path.abspath(os.path.join(os.getcwd(), "runtime"))
 CHECKPOINT_PATH = os.path.join(RUNTIME_DIR, "checkpoint.json")

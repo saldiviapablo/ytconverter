@@ -2,7 +2,7 @@ import os
 import time
 import random
 import streamlit as st
-from extractor import process_single_video, save_results
+from transcript_extractor import process_single_video, save_results
 from checkpoint_manager import (
     load_checkpoint,
     save_checkpoint,

@@ -86,5 +86,5 @@ La aplicación estará disponible por defecto en: `http://localhost:8501`
 - `Instalar_Windows.bat`: Script instalador opcional para Windows.
 - `Iniciar_App.command`: Script ejecutable de macOS para iniciar la app desde Finder.
 - `app.py`: Interfaz de usuario interactiva desarrollada en Streamlit.
-- `extractor.py`: Lógica de extracción de transcripciones con API moderna, metadatos, sanitización y exportación.
+- `transcript_extractor.py`: Lógica de extracción de transcripciones con API moderna, metadatos, sanitización y exportación.
 - `requirements.txt`: Dependencias con versiones probadas (`streamlit`, `youtube-transcript-api`, `yt-dlp`).

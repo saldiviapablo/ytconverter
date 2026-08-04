@@ -1,7 +1,5 @@
 @echo off
 chcp 65001 >nul
-setlocal enabledelayedexpansion
-
 cd /d "%~dp0"
 
 echo ==================================================
@@ -11,78 +9,51 @@ echo.
 
 set "PYTHON_CMD="
 
-py -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
-if !ERRORLEVEL! equ 0 (
-    set "PYTHON_CMD=py"
-    echo [OK] Se detecto el lanzador py compatible con Python 3.10+.
-) else (
-    python -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
-    if !ERRORLEVEL! equ 0 (
-        set "PYTHON_CMD=python"
-        echo [OK] Se detecto el comando python compatible con Python 3.10+.
-    )
-)
+py -c "import sys" >nul 2>&1
+if not errorlevel 1 set "PYTHON_CMD=py"
 
-if not defined PYTHON_CMD (
-    echo.
-    echo ERROR: No se encontro una instalacion valida de Python 3.10 o superior.
-    echo.
-    echo Por favor, instala Python para Windows desde https://www.python.org/
-    echo Asegurate de marcar la casilla "Add Python to PATH" durante la instalacion.
-    echo.
-    pause
-    exit /b 1
-)
+if "%PYTHON_CMD%"=="":
+    python -c "import sys" >nul 2>&1
+    if not errorlevel 1 set "PYTHON_CMD=python"
+
+if "%PYTHON_CMD%"=="" goto NO_PYTHON
 
 set "VENV_PYTHON=.venv\Scripts\python.exe"
 
-echo.
 echo [1/4] Creando entorno virtual local (.venv)...
 if not exist ".venv" (
     "%PYTHON_CMD%" -m venv .venv
-    if !ERRORLEVEL! neq 0 (
-        echo ERROR: No se pudo crear la carpeta del entorno virtual .venv.
-        pause
-        exit /b 1
-    )
+    if errorlevel 1 goto VENV_FAIL
 )
 echo [OK] Entorno virtual preparado.
 
 echo.
 echo [2/4] Actualizando gestor de paquetes pip...
 "%VENV_PYTHON%" -m pip install --upgrade pip
-if !ERRORLEVEL! neq 0 (
-    echo ERROR: No se pudo actualizar pip.
-    pause
-    exit /b 1
-)
+if errorlevel 1 goto PIP_FAIL
 
 echo.
 echo [3/4] Instalando dependencias desde requirements.txt...
 "%VENV_PYTHON%" -m pip install -r requirements.txt
-if !ERRORLEVEL! neq 0 (
-    echo ERROR: Fallo la instalacion de paquetes en requirements.txt.
-    pause
-    exit /b 1
-)
+if errorlevel 1 goto DEPS_FAIL
 
 echo.
 echo [4/4] Verificando integridad de la instalacion...
 "%VENV_PYTHON%" -m pip check
-if !ERRORLEVEL! neq 0 (
+if errorlevel 1 (
     echo ADVERTENCIA: Hay inconsistencias detectadas por pip check.
 )
 
-"%VENV_PYTHON%" -c "import streamlit, youtube_transcript_api, yt_dlp"
-if !ERRORLEVEL! neq 0 (
-    echo ERROR: Fallo la verificacion de importacion de las librerias.
-    pause
-    exit /b 1
-)
+"%VENV_PYTHON%" -c "import streamlit" >nul 2>&1
+if errorlevel 1 goto VERIFY_FAIL
 
-if not exist "transcripciones" (
-    mkdir "transcripciones" >nul 2>&1
-)
+"%VENV_PYTHON%" -c "import youtube_transcript_api" >nul 2>&1
+if errorlevel 1 goto VERIFY_FAIL
+
+"%VENV_PYTHON%" -c "import yt_dlp" >nul 2>&1
+if errorlevel 1 goto VERIFY_FAIL
+
+if not exist "transcripciones" mkdir "transcripciones" >nul 2>&1
 
 echo.
 echo ==================================================
@@ -91,4 +62,36 @@ echo Puedes iniciar la aplicacion abriendo Iniciar_App_Windows.bat
 echo ==================================================
 echo.
 pause
-endlocal
+exit /b 0
+
+:NO_PYTHON
+echo.
+echo ERROR: No se encontro una instalacion valida de Python.
+echo Por favor, instala Python para Windows desde https://www.python.org/
+echo Asegurate de marcar la casilla "Add Python to PATH" durante la instalacion.
+pause
+exit /b 1
+
+:VENV_FAIL
+echo.
+echo ERROR: No se pudo crear la carpeta del entorno virtual .venv.
+pause
+exit /b 1
+
+:PIP_FAIL
+echo.
+echo ERROR: No se pudo actualizar pip.
+pause
+exit /b 1
+
+:DEPS_FAIL
+echo.
+echo ERROR: Fallo la instalacion de paquetes en requirements.txt.
+pause
+exit /b 1
+
+:VERIFY_FAIL
+echo.
+echo ERROR: Fallo la verificacion de importacion de las librerias.
+pause
+exit /b 1
