@@ -2,7 +2,15 @@ import re
 import os
 import time
 from typing import List, Dict, Tuple, Optional
-from youtube_transcript_api import YouTubeTranscriptApi, TranscriptsDisabled, NoTranscriptFound
+from youtube_transcript_api import (
+    YouTubeTranscriptApi,
+    TranscriptsDisabled,
+    NoTranscriptFound,
+    CouldNotRetrieveTranscript,
+    RequestBlocked,
+    IpBlocked,
+    YouTubeRequestFailed
+)
 import yt_dlp
 
 def extract_video_id(input_str: str) -> Optional[str]:
@@ -31,7 +39,7 @@ def extract_video_id(input_str: str) -> Optional[str]:
     return None
 
 def sanitize_filename(title: str, max_length: int = 100) -> str:
-    """
+    r"""
     Sanitiza (limpia) el título del video para usarlo como nombre de archivo seguro.
     Elimina caracteres prohibidos por OS: / \ : * ? " < > |
     """
@@ -71,7 +79,7 @@ def get_video_metadata(video_id: str) -> Dict[str, str]:
                 'duration': str(info.get('duration', 0)),
                 'url': url
             }
-    except Exception as e:
+    except Exception:
         return {
             'title': f"Video_{video_id}",
             'channel': "Desconocido",
@@ -82,12 +90,13 @@ def get_video_metadata(video_id: str) -> Dict[str, str]:
 
 def fetch_transcript_text(video_id: str, languages: List[str] = ['es', 'en']) -> Tuple[bool, str, str]:
     """
-    Extrae la transcripción de un video usando youtube_transcript_api.
+    Extrae la transcripción de un video usando la API moderna de youtube_transcript_api.
     Retorna: (exito: bool, texto_transcripcion_o_mensaje_error: str, idioma_obtenido: str)
     """
     try:
-        # Intentar obtener la lista de transcripciones disponibles
-        transcript_list = YouTubeTranscriptApi.list_transcripts(video_id)
+        ytt_api = YouTubeTranscriptApi()
+        # Intentar obtener la lista de transcripciones disponibles usando la instancia moderna
+        transcript_list = ytt_api.list(video_id)
         
         # Intentar obtener transcripción en el idioma preferido o traducida
         transcript = None
@@ -105,17 +114,40 @@ def fetch_transcript_text(video_id: str, languages: List[str] = ['es', 'en']) ->
         
         if transcript:
             fetched_data = transcript.fetch()
-            # Formatear líneas de texto
-            lines = [item['text'] for item in fetched_data]
+            lines = []
+            if hasattr(fetched_data, 'to_raw_data'):
+                raw_items = fetched_data.to_raw_data()
+                lines = [item['text'] for item in raw_items if isinstance(item, dict) and 'text' in item]
+            elif isinstance(fetched_data, list):
+                for item in fetched_data:
+                    if hasattr(item, 'text'):
+                        lines.append(item.text)
+                    elif isinstance(item, dict) and 'text' in item:
+                        lines.append(item['text'])
+            else:
+                for item in fetched_data:
+                    if hasattr(item, 'text'):
+                        lines.append(item.text)
+                    elif isinstance(item, dict) and 'text' in item:
+                        lines.append(item['text'])
+            
             full_text = "\n".join(lines)
             return True, full_text, lang_code
         else:
             return False, "No se encontraron transcripciones disponibles.", ""
 
+    except RequestBlocked:
+        return False, "Bloqueo externo de YouTube (RequestBlocked): Las solicitudes desde esta IP han sido bloqueadas por YouTube.", ""
+    except IpBlocked:
+        return False, "Bloqueo externo de YouTube (IpBlocked): Dirección IP bloqueada temporalmente por YouTube.", ""
     except TranscriptsDisabled:
         return False, "Las transcripciones están desactivadas para este video.", ""
     except NoTranscriptFound:
         return False, "No se encontró ningún subtítulo para este video.", ""
+    except YouTubeRequestFailed as e:
+        return False, f"Error de red al comunicarse con YouTube (YouTubeRequestFailed): {str(e)}", ""
+    except CouldNotRetrieveTranscript as e:
+        return False, f"No se pudo recuperar la transcripción desde YouTube: {str(e)}", ""
     except Exception as e:
         return False, f"Error al extraer la transcripción: {str(e)}", ""
 
