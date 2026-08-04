@@ -11,18 +11,55 @@ from youtube_transcript_api import (
     IpBlocked,
     YouTubeRequestFailed
 )
+try:
+    from youtube_transcript_api.proxies import GenericProxyConfig, WebshareProxyConfig
+    HAS_PROXIES = True
+except ImportError:
+    HAS_PROXIES = False
+
 import yt_dlp
+
+_SHARED_YTT_INSTANCE = None
+
+def get_ytt_api() -> YouTubeTranscriptApi:
+    """
+    Retorna una única instancia compartida de YouTubeTranscriptApi por sesión/ejecución.
+    Admite proxy opcional mediante variables de entorno (off por defecto).
+    """
+    global _SHARED_YTT_INSTANCE
+    if _SHARED_YTT_INSTANCE is None:
+        proxy_config = None
+        proxy_type = os.environ.get("YOUTUBE_PROXY_TYPE", "").strip().lower()
+        if HAS_PROXIES and proxy_type:
+            if proxy_type == "webshare":
+                user = os.environ.get("WEBSHARE_USER", "")
+                passwd = os.environ.get("WEBSHARE_PASS", "")
+                if user and passwd:
+                    proxy_config = WebshareProxyConfig(user, passwd)
+            elif proxy_type == "generic":
+                http_proxy = os.environ.get("GENERIC_HTTP_PROXY", "")
+                https_proxy = os.environ.get("GENERIC_HTTPS_PROXY", "")
+                if http_proxy or https_proxy:
+                    proxy_config = GenericProxyConfig(http_proxy, https_proxy)
+        
+        if proxy_config:
+            _SHARED_YTT_INSTANCE = YouTubeTranscriptApi(proxy_config=proxy_config)
+        else:
+            _SHARED_YTT_INSTANCE = YouTubeTranscriptApi()
+            
+    return _SHARED_YTT_INSTANCE
 
 def extract_video_id(input_str: str) -> Optional[str]:
     """
     Extrae el ID de video de YouTube (11 caracteres) desde una URL o cadena.
     Soporta enlaces estándar, enlaces cortos (youtu.be), shorts, embed e IDs directos.
     """
+    if not input_str:
+        return None
     input_str = input_str.strip()
     if not input_str:
         return None
     
-    # Patrones comunes de URL de YouTube
     patterns = [
         r'(?:v=|\/)([0-9A-Za-z_-]{11})(?:[&?\/]|$)',
         r'youtu\.be\/([0-9A-Za-z_-]{11})',
@@ -40,17 +77,14 @@ def extract_video_id(input_str: str) -> Optional[str]:
 
 def sanitize_filename(title: str, max_length: int = 100) -> str:
     r"""
-    Sanitiza (limpia) el título del video para usarlo como nombre de archivo seguro.
+    Sanitiza (limpia) el título del video para usarlo como nombre de archivo seguro en Windows/macOS.
     Elimina caracteres prohibidos por OS: / \ : * ? " < > |
     """
     if not title:
         return "sin_titulo"
     
-    # Reemplazar caracteres prohibidos por guion bajo o espacio
     sanitized = re.sub(r'[\\/*?:"<>|]', "", title)
-    # Reemplazar múltiples espacios por un solo espacio
     sanitized = re.sub(r'\s+', " ", sanitized).strip()
-    # Truncar si es demasiado largo para evitar nombres de archivo excesivos
     if len(sanitized) > max_length:
         sanitized = sanitized[:max_length].rsplit(' ', 1)[0]
     
@@ -59,7 +93,7 @@ def sanitize_filename(title: str, max_length: int = 100) -> str:
 def get_video_metadata(video_id: str) -> Dict[str, str]:
     """
     Obtiene metadatos del video (título, canal, fecha, duración) usando yt-dlp.
-    Con fallback en caso de error de red o timeout.
+    Se ejecuta únicamente después de confirmar que la transcripción fue obtenida con éxito.
     """
     url = f"https://www.youtube.com/watch?v={video_id}"
     ydl_opts = {
@@ -88,114 +122,153 @@ def get_video_metadata(video_id: str) -> Dict[str, str]:
             'url': url
         }
 
-def fetch_transcript_text(video_id: str, languages: List[str] = ['es', 'en']) -> Tuple[bool, str, str]:
+def fetch_transcript_text(video_id: str, languages: List[str] = ['es', 'en']) -> Tuple[bool, str, str, bool]:
     """
-    Extrae la transcripción de un video usando la API moderna de youtube_transcript_api.
-    Retorna: (exito: bool, texto_transcripcion_o_mensaje_error: str, idioma_obtenido: str)
+    Extrae la transcripción utilizando preferentemente la llamada directa API ytt_api.fetch().
+    Retorna: (exito: bool, texto_o_error: str, lang_code: str, is_circuit_breaker: bool)
     """
+    ytt_api = get_ytt_api()
+    
+    # 1. Intentar la llamada directa ytt_api.fetch()
     try:
-        ytt_api = YouTubeTranscriptApi()
-        # Intentar obtener la lista de transcripciones disponibles usando la instancia moderna
-        transcript_list = ytt_api.list(video_id)
-        
-        # Intentar obtener transcripción en el idioma preferido o traducida
-        transcript = None
-        lang_code = ""
-        
-        try:
-            transcript = transcript_list.find_transcript(languages)
-            lang_code = transcript.language_code
-        except Exception:
-            # Fallback a transcripción generada automáticamente o cualquier idioma disponible
-            for tr in transcript_list:
-                transcript = tr
-                lang_code = tr.language_code
-                break
-        
-        if transcript:
-            fetched_data = transcript.fetch()
-            lines = []
-            if hasattr(fetched_data, 'to_raw_data'):
-                raw_items = fetched_data.to_raw_data()
-                lines = [item['text'] for item in raw_items if isinstance(item, dict) and 'text' in item]
-            elif isinstance(fetched_data, list):
-                for item in fetched_data:
-                    if hasattr(item, 'text'):
-                        lines.append(item.text)
-                    elif isinstance(item, dict) and 'text' in item:
-                        lines.append(item['text'])
-            else:
-                for item in fetched_data:
-                    if hasattr(item, 'text'):
-                        lines.append(item.text)
-                    elif isinstance(item, dict) and 'text' in item:
-                        lines.append(item['text'])
-            
-            full_text = "\n".join(lines)
-            return True, full_text, lang_code
+        fetched_data = ytt_api.fetch(video_id, languages=languages)
+        lines = []
+        if hasattr(fetched_data, 'to_raw_data'):
+            raw_items = fetched_data.to_raw_data()
+            lines = [item['text'] for item in raw_items if isinstance(item, dict) and 'text' in item]
+        elif isinstance(fetched_data, list):
+            for item in fetched_data:
+                if hasattr(item, 'text'):
+                    lines.append(item.text)
+                elif isinstance(item, dict) and 'text' in item:
+                    lines.append(item['text'])
         else:
-            return False, "No se encontraron transcripciones disponibles.", ""
+            for item in fetched_data:
+                if hasattr(item, 'text'):
+                    lines.append(item.text)
+                elif isinstance(item, dict) and 'text' in item:
+                    lines.append(item['text'])
+                    
+        full_text = "\n".join(lines)
+        return True, full_text, languages[0], False
 
-    except RequestBlocked:
-        return False, "Bloqueo externo de YouTube (RequestBlocked): Las solicitudes desde esta IP han sido bloqueadas por YouTube.", ""
-    except IpBlocked:
-        return False, "Bloqueo externo de YouTube (IpBlocked): Dirección IP bloqueada temporalmente por YouTube.", ""
-    except TranscriptsDisabled:
-        return False, "Las transcripciones están desactivadas para este video.", ""
-    except NoTranscriptFound:
-        return False, "No se encontró ningún subtítulo para este video.", ""
-    except YouTubeRequestFailed as e:
-        return False, f"Error de red al comunicarse con YouTube (YouTubeRequestFailed): {str(e)}", ""
-    except CouldNotRetrieveTranscript as e:
-        return False, f"No se pudo recuperar la transcripción desde YouTube: {str(e)}", ""
-    except Exception as e:
-        return False, f"Error al extraer la transcripción: {str(e)}", ""
+    except (RequestBlocked, IpBlocked) as e:
+        return False, f"CIRCUIT_BREAKER: Bloqueo de IP de YouTube ({type(e).__name__}). Procesamiento detenido.", "", True
 
-def process_single_video(input_item: str, delay: float = 0.4) -> Dict:
+    except Exception:
+        # Fallback a ytt_api.list(video_id) para buscar idiomas alternativos o generados
+        try:
+            transcript_list = ytt_api.list(video_id)
+            transcript = None
+            lang_code = ""
+            try:
+                transcript = transcript_list.find_transcript(languages)
+                lang_code = transcript.language_code
+            except Exception:
+                for tr in transcript_list:
+                    transcript = tr
+                    lang_code = tr.language_code
+                    break
+                    
+            if transcript:
+                fetched_data = transcript.fetch()
+                lines = []
+                if hasattr(fetched_data, 'to_raw_data'):
+                    raw_items = fetched_data.to_raw_data()
+                    lines = [item['text'] for item in raw_items if isinstance(item, dict) and 'text' in item]
+                elif isinstance(fetched_data, list):
+                    for item in fetched_data:
+                        if hasattr(item, 'text'):
+                            lines.append(item.text)
+                        elif isinstance(item, dict) and 'text' in item:
+                            lines.append(item['text'])
+                else:
+                    for item in fetched_data:
+                        if hasattr(item, 'text'):
+                            lines.append(item.text)
+                        elif isinstance(item, dict) and 'text' in item:
+                            lines.append(item['text'])
+                
+                full_text = "\n".join(lines)
+                return True, full_text, lang_code, False
+            else:
+                return False, "No se encontraron transcripciones disponibles.", "", False
+
+        except (RequestBlocked, IpBlocked) as e:
+            return False, f"CIRCUIT_BREAKER: Bloqueo de IP de YouTube ({type(e).__name__}). Procesamiento detenido.", "", True
+        except TranscriptsDisabled:
+            return False, "Las transcripciones están desactivadas para este video.", "", False
+        except NoTranscriptFound:
+            return False, "No se encontró ningún subtítulo para este video.", "", False
+        except YouTubeRequestFailed as e:
+            return False, f"Error de red al comunicarse con YouTube: {str(e)}", "", False
+        except CouldNotRetrieveTranscript as e:
+            return False, f"No se pudo recuperar la transcripción desde YouTube: {str(e)}", "", False
+        except Exception as e:
+            return False, f"Error al extraer la transcripción: {str(e)}", "", False
+
+def process_single_video(input_item: str) -> Dict:
     """
-    Procesa un ítem (URL o ID de YouTube), incluyendo un delay preventivo contra rate limit.
+    Procesa estrictamente de forma secuencial un video:
+    1. Valida video_id.
+    2. Solicita transcripción PRIMERO.
+    3. Solamente si la transcripción es exitosa, consulta metadatos con yt-dlp.
     """
-    # Pausa ligera entre peticiones para prevenir rate limit de YouTube
-    if delay > 0:
-        time.sleep(delay)
-        
     video_id = extract_video_id(input_item)
     if not video_id:
         return {
             'success': False,
+            'is_circuit_breaker': False,
             'input': input_item,
             'video_id': None,
+            'status': 'error',
             'error': 'Formato de URL o ID de YouTube inválido.'
         }
         
-    metadata = get_video_metadata(video_id)
-    success, transcript_or_error, lang = fetch_transcript_text(video_id)
+    # PASO A: Solicitar transcripción PRIMERO
+    success, transcript_or_error, lang, is_circuit_breaker = fetch_transcript_text(video_id)
     
-    if not success:
+    if is_circuit_breaker:
         return {
             'success': False,
+            'is_circuit_breaker': True,
             'input': input_item,
             'video_id': video_id,
-            'title': metadata['title'],
-            'url': metadata['url'],
+            'status': 'circuit_breaker',
             'error': transcript_or_error
         }
         
+    if not success:
+        # Si no hubo transcripción (ej: desactivada), NO se consultan metadatos
+        return {
+            'success': False,
+            'is_circuit_breaker': False,
+            'input': input_item,
+            'video_id': video_id,
+            'title': f"Video_{video_id}",
+            'url': f"https://www.youtube.com/watch?v={video_id}",
+            'status': 'sin_subtitulos' if 'subtítulo' in transcript_or_error or 'desactivadas' in transcript_or_error else 'error',
+            'error': transcript_or_error
+        }
+        
+    # PASO B: Solamente si la transcripción fue exitosa, consultar metadatos
+    metadata = get_video_metadata(video_id)
+    
     return {
         'success': True,
+        'is_circuit_breaker': False,
         'input': input_item,
         'video_id': video_id,
         'title': metadata['title'],
         'channel': metadata['channel'],
         'url': metadata['url'],
         'language': lang,
+        'status': 'completado',
         'transcript': transcript_or_error
     }
 
 def format_markdown_content(result: Dict) -> str:
-    """
-    Genera el formato Markdown estandarizado para la transcripción de un video.
-    """
+    """Genera el formato Markdown estandarizado para la transcripción de un video."""
     md = []
     md.append(f"# {result['title']}")
     md.append("")
@@ -213,14 +286,11 @@ def format_markdown_content(result: Dict) -> str:
     return "\n".join(md)
 
 def save_results(results: List[Dict], output_dir: str, mode: str, consolidated_filename: str = "transcripciones_consolidadas.md") -> Tuple[int, List[str]]:
-    """
-    Guarda los resultados procesados en la carpeta indicada según el modo elegido.
-    Retorna (cantidad_archivos_guardados, lista_de_rutas_creadas).
-    """
+    """Guarda los resultados procesados en el directorio especificado."""
     if not os.path.exists(output_dir):
         os.makedirs(output_dir, exist_ok=True)
         
-    successful_results = [r for r in results if r['success']]
+    successful_results = [r for r in results if r.get('success')]
     if not successful_results:
         return 0, []
         
